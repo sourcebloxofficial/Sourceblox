@@ -124,8 +124,9 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/output"
           godot --headless --path "$PROJECT_DIR" --export-release "Linux Server" "$GITHUB_WORKSPACE/output/Server.x86_64"
           test -s "$GITHUB_WORKSPACE/output/Server.x86_64"
-          test -s "$GITHUB_WORKSPACE/output/Server.pck"
+          # The export preset embeds the PCK inside Server.x86_64, so no separate .pck is expected.
           chmod +x "$GITHUB_WORKSPACE/output/Server.x86_64"
+          file "$GITHUB_WORKSPACE/output/Server.x86_64"
           printf '#!/bin/sh\nexec "$(dirname "$0")/Server.x86_64" --headless\n' > "$GITHUB_WORKSPACE/output/start.sh"
           chmod +x "$GITHUB_WORKSPACE/output/start.sh"
           cd "$GITHUB_WORKSPACE/output"
