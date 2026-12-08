@@ -1,4 +1,3 @@
-
 name: Sourceblox Godot Build Check
 
 on:
@@ -9,9 +8,15 @@ on:
 permissions:
   contents: read
 
+# Give each branch its own workflow group and cancel older runs on that branch.
+concurrency:
+  group: sourceblox-godot-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - name: Download repository
@@ -27,7 +32,7 @@ jobs:
       - name: Extract Sourceblox project
         run: |
           unzip -q Sourceblox_Godot_v4.24_Roblox_Style_Server_Hub.zip -d extracted
-          PROJECT_FILE=$(find extracted -name project.godot -print -quit)
+          PROJECT_FILE="$(find extracted -name project.godot -print -quit)"
 
           if [ -z "$PROJECT_FILE" ]; then
             echo "ERROR: project.godot not found"
@@ -37,12 +42,10 @@ jobs:
           echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
 
       - name: Import project
-        run: |
-          godot --headless --editor --path "$PROJECT_DIR" --quit
+        run: godot --headless --editor --path "$PROJECT_DIR" --quit
 
       - name: Run headless startup check
-        run: |
-          godot --headless --path "$PROJECT_DIR" --quit-after 5
+        run: godot --headless --path "$PROJECT_DIR" --quit-after 5
 
       - name: Package Sourceblox project
         run: |
@@ -54,4 +57,4 @@ jobs:
         with:
           name: Sourceblox-source-check
           path: Sourceblox-source-check.zip
-concurrency:
+          if-no-files-found: error
