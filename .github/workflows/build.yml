@@ -1,4 +1,4 @@
-name: Sourceblox Godot Build Check
+name: Sourceblox v4.26 PlayFlow Linux Server Build
 
 on:
   push:
@@ -8,53 +8,133 @@ on:
 permissions:
   contents: read
 
-# Give each branch its own workflow group and cancel older runs on that branch.
 concurrency:
-  group: sourceblox-godot-build-${{ github.ref }}
+  group: sourceblox-playflow-server-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
+  build-server:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-
+    timeout-minutes: 30
     steps:
-      - name: Download repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Godot 4.7.2
+      - name: Install Godot 4.7.2 and export templates
+        shell: bash
         run: |
+          set -euo pipefail
           curl -fL -o godot.zip https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip
-          unzip -q godot.zip -d godot
-          chmod +x godot/Godot_v4.7.2-stable_linux.x86_64
-          sudo mv godot/Godot_v4.7.2-stable_linux.x86_64 /usr/local/bin/godot
+          unzip -q godot.zip -d godot-bin
+          chmod +x godot-bin/Godot_v4.7.2-stable_linux.x86_64
+          sudo mv godot-bin/Godot_v4.7.2-stable_linux.x86_64 /usr/local/bin/godot
+          curl -fL -o templates.tpz https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.7.2.stable" /tmp/godot-templates
+          unzip -q templates.tpz -d /tmp/godot-templates
+          cp -a /tmp/godot-templates/templates/. "$HOME/.local/share/godot/export_templates/4.7.2.stable/"
+          godot --version
 
-      - name: Extract Sourceblox project
+      - name: Extract Sourceblox v4.26
+        shell: bash
         run: |
-          unzip -q Sourceblox_Godot_v4.24_Roblox_Style_Server_Hub.zip -d extracted
+          set -euo pipefail
+          unzip -q Sourceblox_v4.26.zip -d extracted
           PROJECT_FILE="$(find extracted -name project.godot -print -quit)"
-
           if [ -z "$PROJECT_FILE" ]; then
-            echo "ERROR: project.godot not found"
+            echo "ERROR: project.godot not found in Sourceblox_v4.26.zip"
             exit 1
           fi
-
           echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
 
-      - name: Import project
-        run: godot --headless --editor --path "$PROJECT_DIR" --quit
-
-      - name: Run headless startup check
-        run: godot --headless --path "$PROJECT_DIR" --quit-after 5
-
-      - name: Package Sourceblox project
+      - name: Configure headless dedicated-server startup and Linux export preset
+        shell: bash
         run: |
-          cd "$PROJECT_DIR/.."
-          zip -qr "$GITHUB_WORKSPACE/Sourceblox-source-check.zip" "$(basename "$PROJECT_DIR")"
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          project = Path(os.environ["PROJECT_DIR"])
+          main = project / "scripts" / "main.gd"
+          source = main.read_text(encoding="utf-8")
+          marker = "    SourcebloxAuth.auth_state_changed.connect(_on_account_state_changed)"
+          if "HEADLESS DEDICATED SERVER STARTUP" not in source:
+              if marker not in source:
+                  raise SystemExit("Could not locate main.gd _ready() insertion point")
+              startup = "\n".join([
+                  "    # HEADLESS DEDICATED SERVER STARTUP",
+                  "    if DisplayServer.get_name() == \"headless\" or OS.has_feature(\"dedicated_server\"):",
+                  "        var server_port := OnlineConfig.SERVER_PORT",
+                  "        var port_env := OS.get_environment(\"PORT\")",
+                  "        if port_env.is_valid_int():",
+                  "            server_port = int(port_env)",
+                  "        if not NetworkManager.host_server(server_port):",
+                  "            push_error(\"Sourceblox dedicated server failed to start on UDP port %d.\" % server_port)",
+                  "            get_tree().quit(1)",
+                  "            return",
+                  "        print(\"SOURCEBLOX_SERVER_READY port=%d max_players=%d\" % [server_port, OnlineConfig.MAX_PLAYERS])",
+                  "        return",
+                  ""
+              ])
+              source = source.replace(marker, startup + marker, 1)
+              main.write_text(source, encoding="utf-8")
+          preset = (
+              '[preset.0]\n\n'
+              'name="Linux Server"\n'
+              'platform="Linux"\n'
+              'runnable=true\n'
+              'dedicated_server=true\n'
+              'custom_features="dedicated_server"\n'
+              'export_filter="all_resources"\n'
+              'include_filter=""\n'
+              'exclude_filter=""\n'
+              'export_path="res://Server.x86_64"\n'
+              'encryption_include_filters=""\n'
+              'encryption_exclude_filters=""\n'
+              'encrypt_pck=false\n'
+              'encrypt_directory=false\n\n'
+              '[preset.0.options]\n\n'
+              'custom_template/debug=""\n'
+              'custom_template/release=""\n'
+              'debug/export_console_wrapper=1\n'
+              'binary_format/embed_pck=true\n'
+              'texture_format/s3tc_bptc=true\n'
+              'texture_format/etc2_astc=false\n'
+              'binary_format/architecture="x86_64"\n'
+          )
+          (project / "export_presets.cfg").write_text(preset, encoding="utf-8")
+          PY
 
-      - name: Upload build artifact
+      - name: Import project and check scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot --headless --editor --path "$PROJECT_DIR" --quit
+
+      - name: Run headless server startup check
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot --headless --path "$PROJECT_DIR" --quit-after 5 2>&1 | tee server-startup.log
+          grep -q "SOURCEBLOX_SERVER_READY" server-startup.log
+
+      - name: Export dedicated Linux server
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/output"
+          godot --headless --path "$PROJECT_DIR" --export-release "Linux Server" "$GITHUB_WORKSPACE/output/Server.x86_64"
+          test -s "$GITHUB_WORKSPACE/output/Server.x86_64"
+          test -s "$GITHUB_WORKSPACE/output/Server.pck"
+          chmod +x "$GITHUB_WORKSPACE/output/Server.x86_64"
+          printf '#!/bin/sh\nexec "$(dirname "$0")/Server.x86_64" --headless\n' > "$GITHUB_WORKSPACE/output/start.sh"
+          chmod +x "$GITHUB_WORKSPACE/output/start.sh"
+          cd "$GITHUB_WORKSPACE/output"
+          zip -q -r "$GITHUB_WORKSPACE/Sourceblox_PlayFlow_Linux_Server.zip" .
+
+      - name: Upload PlayFlow server ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: Sourceblox-source-check
-          path: Sourceblox-source-check.zip
+          name: Sourceblox-PlayFlow-Linux-Server
+          path: Sourceblox_PlayFlow_Linux_Server.zip
           if-no-files-found: error
+          retention-days: 7
