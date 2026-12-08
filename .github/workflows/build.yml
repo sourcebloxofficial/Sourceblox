@@ -1,4 +1,5 @@
-name: Sourceblox v4.26 PlayFlow Linux Server Build
+
+name: Sourceblox v4.27 PlayFlow Linux Server Build
 
 on:
   push:
@@ -16,6 +17,7 @@ jobs:
   build-server:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -28,38 +30,48 @@ jobs:
           unzip -q godot.zip -d godot-bin
           chmod +x godot-bin/Godot_v4.7.2-stable_linux.x86_64
           sudo mv godot-bin/Godot_v4.7.2-stable_linux.x86_64 /usr/local/bin/godot
+
           curl -fL -o templates.tpz https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz
           mkdir -p "$HOME/.local/share/godot/export_templates/4.7.2.stable" /tmp/godot-templates
           unzip -q templates.tpz -d /tmp/godot-templates
           cp -a /tmp/godot-templates/templates/. "$HOME/.local/share/godot/export_templates/4.7.2.stable/"
           godot --version
 
-      - name: Extract Sourceblox v4.26
+      - name: Extract Sourceblox v4.27
         shell: bash
         run: |
           set -euo pipefail
-          unzip -q Sourceblox_v4.26.zip -d extracted
+          unzip -q Sourceblox_v4.27_ServerBrowser_Fix.zip -d extracted
+
           PROJECT_FILE="$(find extracted -name project.godot -print -quit)"
+
           if [ -z "$PROJECT_FILE" ]; then
-            echo "ERROR: project.godot not found in Sourceblox_v4.26.zip"
+            echo "ERROR: project.godot not found"
             exit 1
           fi
+
           echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
 
-      - name: Configure headless dedicated-server startup and Linux export preset
+      - name: Configure dedicated server
         shell: bash
         run: |
           set -euo pipefail
+
           python3 - <<'PY'
           import os
           from pathlib import Path
+
           project = Path(os.environ["PROJECT_DIR"])
           main = project / "scripts" / "main.gd"
+
           source = main.read_text(encoding="utf-8")
+
           marker = "    SourcebloxAuth.auth_state_changed.connect(_on_account_state_changed)"
+
           if "HEADLESS DEDICATED SERVER STARTUP" not in source:
               if marker not in source:
-                  raise SystemExit("Could not locate main.gd _ready() insertion point")
+                  raise SystemExit("ERROR: Could not locate main.gd insertion point")
+
               startup = "\n".join([
                   "    # HEADLESS DEDICATED SERVER STARTUP",
                   "    if DisplayServer.get_name() == \"headless\" or OS.has_feature(\"dedicated_server\"):",
@@ -75,8 +87,10 @@ jobs:
                   "        return",
                   ""
               ])
+
               source = source.replace(marker, startup + marker, 1)
               main.write_text(source, encoding="utf-8")
+
           preset = (
               '[preset.0]\n\n'
               'name="Linux Server"\n'
@@ -101,6 +115,7 @@ jobs:
               'texture_format/etc2_astc=false\n'
               'binary_format/architecture="x86_64"\n'
           )
+
           (project / "export_presets.cfg").write_text(preset, encoding="utf-8")
           PY
 
@@ -110,26 +125,34 @@ jobs:
           set -euo pipefail
           godot --headless --editor --path "$PROJECT_DIR" --quit
 
-      - name: Run headless server startup check
+      - name: Test dedicated server startup
         shell: bash
         run: |
           set -euo pipefail
           godot --headless --path "$PROJECT_DIR" --quit-after 5 2>&1 | tee server-startup.log
           grep -q "SOURCEBLOX_SERVER_READY" server-startup.log
 
-      - name: Export dedicated Linux server
+      - name: Export Linux dedicated server
         shell: bash
         run: |
           set -euo pipefail
+
           mkdir -p "$GITHUB_WORKSPACE/output"
-          godot --headless --path "$PROJECT_DIR" --export-release "Linux Server" "$GITHUB_WORKSPACE/output/Server.x86_64"
+
+          godot --headless --path "$PROJECT_DIR" \
+            --export-release "Linux Server" \
+            "$GITHUB_WORKSPACE/output/Server.x86_64"
+
           test -s "$GITHUB_WORKSPACE/output/Server.x86_64"
-          # The export preset embeds the PCK inside Server.x86_64, so no separate .pck is expected.
+
           chmod +x "$GITHUB_WORKSPACE/output/Server.x86_64"
-          file "$GITHUB_WORKSPACE/output/Server.x86_64"
+
           printf '#!/bin/sh\nexec "$(dirname "$0")/Server.x86_64" --headless\n' > "$GITHUB_WORKSPACE/output/start.sh"
+
           chmod +x "$GITHUB_WORKSPACE/output/start.sh"
+
           cd "$GITHUB_WORKSPACE/output"
+
           zip -q -r "$GITHUB_WORKSPACE/Sourceblox_PlayFlow_Linux_Server.zip" .
 
       - name: Upload PlayFlow server ZIP
