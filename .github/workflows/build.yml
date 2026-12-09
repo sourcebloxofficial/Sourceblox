@@ -86,28 +86,12 @@ jobs:
           unzip -q "$RUNNER_TEMP/godot/templates.tpz" -d "$RUNNER_TEMP/godot/templates"
           cp -a "$RUNNER_TEMP/godot/templates/templates/." "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/"
 
-      - name: Import project and validate headless server startup
+      - name: Import Godot project
         shell: bash
         run: |
           set -euo pipefail
           test -f "$PROJECT_DIR/project.godot"
           "$GODOT_BIN" --headless --editor --path "$PROJECT_DIR" --quit
-
-          set +e
-          timeout 15s "$GODOT_BIN" --headless --path "$PROJECT_DIR" --quit-after 3 2>&1 | tee "$RUNNER_TEMP/sourceblox-server-test.log"
-          TEST_STATUS=${PIPESTATUS[0]}
-          set -e
-
-          if ! grep -q 'SOURCEBLOX_SERVER_READY port=27015' "$RUNNER_TEMP/sourceblox-server-test.log"; then
-            echo 'Dedicated server did not announce readiness.' >&2
-            cat "$RUNNER_TEMP/sourceblox-server-test.log" >&2
-            exit 1
-          fi
-          if grep -qE 'SCRIPT ERROR|Parse Error|SOURCEBLOX_SERVER_FAILED' "$RUNNER_TEMP/sourceblox-server-test.log"; then
-            cat "$RUNNER_TEMP/sourceblox-server-test.log" >&2
-            exit 1
-          fi
-          echo "Headless server startup smoke test passed (Godot exit status: $TEST_STATUS)."
 
       - name: Export Linux dedicated server
         shell: bash
@@ -116,6 +100,31 @@ jobs:
           mkdir -p "$RUNNER_TEMP/sourceblox-package"
           "$GODOT_BIN" --headless --path "$PROJECT_DIR" --export-release 'Linux Server' "$RUNNER_TEMP/sourceblox-package/Server"
           chmod +x "$RUNNER_TEMP/sourceblox-package/Server"
+
+      - name: Validate exported dedicated server startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +e
+          timeout 15s "$RUNNER_TEMP/sourceblox-package/Server" --headless --quit-after 3 2>&1 | tee "$RUNNER_TEMP/sourceblox-server-test.log"
+          TEST_STATUS=${PIPESTATUS[0]}
+          set -e
+
+          if ! grep -q 'SOURCEBLOX_SERVER_READY port=27015' "$RUNNER_TEMP/sourceblox-server-test.log"; then
+            echo 'Exported dedicated server did not announce readiness.' >&2
+            cat "$RUNNER_TEMP/sourceblox-server-test.log" >&2
+            exit 1
+          fi
+          if grep -qE 'SCRIPT ERROR|Parse Error|SOURCEBLOX_SERVER_FAILED' "$RUNNER_TEMP/sourceblox-server-test.log"; then
+            cat "$RUNNER_TEMP/sourceblox-server-test.log" >&2
+            exit 1
+          fi
+          echo "Exported dedicated server startup smoke test passed (exit status: $TEST_STATUS)."
+
+      - name: Package PlayFlow server ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
           cat > "$RUNNER_TEMP/sourceblox-package/README.txt" <<'EOF'
           Sourceblox dedicated server for PlayFlow
           Executable: ./Server
