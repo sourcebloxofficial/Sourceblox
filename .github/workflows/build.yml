@@ -4,12 +4,14 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - "**/*.gd"
-      - "**/*.tscn"
-      - "**/*.tres"
-      - "project.godot"
-      - "export_presets.cfg"
-      - ".github/workflows/build.yml"
+      - 'Sourceblox_v4.28_MultiplayerSyncFix.zip'
+      - 'Sourceblox_v*.zip'
+      - '**/*.gd'
+      - '**/*.tscn'
+      - '**/*.tres'
+      - 'project.godot'
+      - 'export_presets.cfg'
+      - '.github/workflows/build.yml'
 
 permissions:
   contents: read
@@ -17,57 +19,91 @@ permissions:
 jobs:
   build-linux-server:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: Checkout Sourceblox
         uses: actions/checkout@v4
 
-      - name: Install Godot and export templates
+      - name: Locate or extract Godot project
         shell: bash
         run: |
           set -euo pipefail
-          GODOT_VERSION="4.7.2"
-          mkdir -p "$RUNNER_TEMP/godot" "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
-          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip" -O "$RUNNER_TEMP/godot/godot.zip"
-          unzip -q "$RUNNER_TEMP/godot/godot.zip" -d "$RUNNER_TEMP/godot"
-          GODOT_BIN="$(find "$RUNNER_TEMP/godot" -maxdepth 2 -type f -name 'Godot_v*-stable_linux.x86_64' | head -n 1)"
-          test -n "$GODOT_BIN"
-          chmod +x "$GODOT_BIN"
-          echo "$GODOT_BIN" > "$RUNNER_TEMP/godot/bin_path"
-          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -O "$RUNNER_TEMP/godot/templates.tpz"
-          unzip -q "$RUNNER_TEMP/godot/templates.tpz" -d "$RUNNER_TEMP/godot/templates"
-          cp -a "$RUNNER_TEMP/godot/templates/templates/." "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/"
+          PROJECT_DIR=''
 
-      - name: Locate Godot project
-        shell: bash
-        run: |
-          set -euo pipefail
+          # First accept a project already committed as normal files.
           if [ -f "$GITHUB_WORKSPACE/project.godot" ]; then
             PROJECT_DIR="$GITHUB_WORKSPACE"
           elif [ -f "$GITHUB_WORKSPACE/GModMobile_Godot/project.godot" ]; then
             PROJECT_DIR="$GITHUB_WORKSPACE/GModMobile_Godot"
           else
-            echo "Could not find project.godot" >&2
-            exit 1
+            # Otherwise extract the newest Sourceblox project archive.
+            ZIP_FILE=''
+            for candidate in \
+              "$GITHUB_WORKSPACE/Sourceblox_v4.28_MultiplayerSyncFix.zip" \
+              "$GITHUB_WORKSPACE"/Sourceblox_v*.zip; do
+              [ -f "$candidate" ] || continue
+              if unzip -Z1 "$candidate" | grep -qE '(^|/)project\.godot$'; then
+                ZIP_FILE="$candidate"
+                break
+              fi
+            done
+
+            if [ -z "$ZIP_FILE" ]; then
+              echo 'No Godot project found. Add Sourceblox_v4.28_MultiplayerSyncFix.zip to the repository root.' >&2
+              echo 'Repository files:' >&2
+              find "$GITHUB_WORKSPACE" -maxdepth 3 -type f | sort >&2
+              exit 1
+            fi
+
+            echo "Extracting project archive: $(basename "$ZIP_FILE")"
+            mkdir -p "$RUNNER_TEMP/sourceblox-project"
+            unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/sourceblox-project"
+            PROJECT_FILE="$(find "$RUNNER_TEMP/sourceblox-project" -maxdepth 6 -type f -name project.godot -print -quit)"
+            if [ -z "$PROJECT_FILE" ]; then
+              echo 'Archive did not contain project.godot.' >&2
+              exit 1
+            fi
+            PROJECT_DIR="$(dirname "$PROJECT_FILE")"
           fi
+
+          echo "Using Godot project: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "GODOT_BIN=$(cat "$RUNNER_TEMP/godot/bin_path")" >> "$GITHUB_ENV"
+
+      - name: Install Godot and export templates
+        shell: bash
+        run: |
+          set -euo pipefail
+          GODOT_VERSION='4.7.2'
+          mkdir -p "$RUNNER_TEMP/godot" "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip" -O "$RUNNER_TEMP/godot/godot.zip"
+          unzip -q "$RUNNER_TEMP/godot/godot.zip" -d "$RUNNER_TEMP/godot"
+          GODOT_BIN="$(find "$RUNNER_TEMP/godot" -maxdepth 2 -type f -name 'Godot_v*-stable_linux.x86_64' -print -quit)"
+          test -n "$GODOT_BIN"
+          chmod +x "$GODOT_BIN"
+          echo "GODOT_BIN=$GODOT_BIN" >> "$GITHUB_ENV"
+
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -O "$RUNNER_TEMP/godot/templates.tpz"
+          unzip -q "$RUNNER_TEMP/godot/templates.tpz" -d "$RUNNER_TEMP/godot/templates"
+          cp -a "$RUNNER_TEMP/godot/templates/templates/." "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/"
 
       - name: Import project and validate headless server startup
         shell: bash
         run: |
           set -euo pipefail
+          test -f "$PROJECT_DIR/project.godot"
           "$GODOT_BIN" --headless --editor --path "$PROJECT_DIR" --quit
+
           set +e
-          timeout 12s "$GODOT_BIN" --headless --path "$PROJECT_DIR" --quit-after 3 2>&1 | tee "$RUNNER_TEMP/sourceblox-server-test.log"
+          timeout 15s "$GODOT_BIN" --headless --path "$PROJECT_DIR" --quit-after 3 2>&1 | tee "$RUNNER_TEMP/sourceblox-server-test.log"
           TEST_STATUS=${PIPESTATUS[0]}
           set -e
-          if ! grep -q "SOURCEBLOX_SERVER_READY port=27015" "$RUNNER_TEMP/sourceblox-server-test.log"; then
-            echo "Dedicated server did not announce readiness." >&2
+
+          if ! grep -q 'SOURCEBLOX_SERVER_READY port=27015' "$RUNNER_TEMP/sourceblox-server-test.log"; then
+            echo 'Dedicated server did not announce readiness.' >&2
             cat "$RUNNER_TEMP/sourceblox-server-test.log" >&2
             exit 1
           fi
-          if grep -q "SCRIPT ERROR\|Parse Error\|SOURCEBLOX_SERVER_FAILED" "$RUNNER_TEMP/sourceblox-server-test.log"; then
+          if grep -qE 'SCRIPT ERROR|Parse Error|SOURCEBLOX_SERVER_FAILED' "$RUNNER_TEMP/sourceblox-server-test.log"; then
             cat "$RUNNER_TEMP/sourceblox-server-test.log" >&2
             exit 1
           fi
@@ -78,7 +114,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/sourceblox-package"
-          "$GODOT_BIN" --headless --path "$PROJECT_DIR" --export-release "Linux Server" "$RUNNER_TEMP/sourceblox-package/Server"
+          "$GODOT_BIN" --headless --path "$PROJECT_DIR" --export-release 'Linux Server' "$RUNNER_TEMP/sourceblox-package/Server"
           chmod +x "$RUNNER_TEMP/sourceblox-package/Server"
           cat > "$RUNNER_TEMP/sourceblox-package/README.txt" <<'EOF'
           Sourceblox dedicated server for PlayFlow
