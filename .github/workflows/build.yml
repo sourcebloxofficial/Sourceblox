@@ -69,6 +69,31 @@ jobs:
           echo "Using Godot project: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
+      - name: Patch dedicated-server startup mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$PROJECT_DIR/scripts/main.gd" <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path(sys.argv[1])
+          source = path.read_text()
+          old = '''func _is_dedicated_server_runtime() -> bool:
+              return OS.has_feature("dedicated_server") or DisplayServer.get_name() == "headless"'''
+          new = '''func _is_dedicated_server_runtime() -> bool:
+              # This CI export is exclusively for the PlayFlow dedicated server.
+              return true'''
+          if old not in source:
+              if 'func _is_dedicated_server_runtime() -> bool:\n    return true' in source:
+                  print("Dedicated-server startup mode is already patched.")
+              else:
+                  raise SystemExit("Could not find the expected dedicated-server runtime check in scripts/main.gd")
+          else:
+              path.write_text(source.replace(old, new, 1))
+              print("Patched main.gd to start the dedicated server in this server-only export.")
+          PY
+
       - name: Install Godot and export templates
         shell: bash
         run: |
@@ -150,6 +175,11 @@ jobs:
           TEST_STATUS=${PIPESTATUS[0]}
           set -e
 
+          if grep -q 'Sourceblox main menu ready' "$RUNNER_TEMP/sourceblox-server-test.log"; then
+            echo 'Server export incorrectly started the client main menu.' >&2
+            cat "$RUNNER_TEMP/sourceblox-server-test.log" >&2
+            exit 1
+          fi
           if ! grep -q 'SOURCEBLOX_SERVER_READY port=27015' "$RUNNER_TEMP/sourceblox-server-test.log"; then
             echo 'Exported dedicated server did not announce readiness.' >&2
             cat "$RUNNER_TEMP/sourceblox-server-test.log" >&2
