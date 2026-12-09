@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - "Sourceblox_v4.27_ServerBrowser_Fix.zip"
+      - "**/*.gd"
+      - "**/*.tscn"
+      - "**/*.tres"
+      - "project.godot"
+      - "export_presets.cfg"
       - ".github/workflows/build.yml"
 
 permissions:
@@ -13,7 +17,7 @@ permissions:
 jobs:
   build-linux-server:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - name: Checkout Sourceblox
         uses: actions/checkout@v4
@@ -23,129 +27,47 @@ jobs:
         run: |
           set -euo pipefail
           GODOT_VERSION="4.7.2"
-          GODOT_DIR="$RUNNER_TEMP/godot"
-          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
-          mkdir -p "$GODOT_DIR" "$TEMPLATE_DIR"
-
-          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip" -O "$GODOT_DIR/godot.zip"
-          unzip -q "$GODOT_DIR/godot.zip" -d "$GODOT_DIR"
-          GODOT_BIN="$(find "$GODOT_DIR" -maxdepth 2 -type f -name 'Godot_v*-stable_linux.x86_64' -print -quit)"
+          mkdir -p "$RUNNER_TEMP/godot" "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip" -O "$RUNNER_TEMP/godot/godot.zip"
+          unzip -q "$RUNNER_TEMP/godot/godot.zip" -d "$RUNNER_TEMP/godot"
+          GODOT_BIN="$(find "$RUNNER_TEMP/godot" -maxdepth 2 -type f -name 'Godot_v*-stable_linux.x86_64' | head -n 1)"
           test -n "$GODOT_BIN"
           chmod +x "$GODOT_BIN"
-          echo "$GODOT_BIN" > "$GODOT_DIR/bin_path"
+          echo "$GODOT_BIN" > "$RUNNER_TEMP/godot/bin_path"
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -O "$RUNNER_TEMP/godot/templates.tpz"
+          unzip -q "$RUNNER_TEMP/godot/templates.tpz" -d "$RUNNER_TEMP/godot/templates"
+          cp -a "$RUNNER_TEMP/godot/templates/templates/." "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/"
 
-          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -O "$GODOT_DIR/templates.tpz"
-          unzip -q "$GODOT_DIR/templates.tpz" -d "$GODOT_DIR/templates"
-          cp -a "$GODOT_DIR/templates/templates/." "$TEMPLATE_DIR/"
-
-      - name: Extract Sourceblox project ZIP
+      - name: Locate Godot project
         shell: bash
         run: |
           set -euo pipefail
-          PROJECT_ARCHIVE="$GITHUB_WORKSPACE/Sourceblox_v4.27_ServerBrowser_Fix.zip"
-          if [ ! -f "$PROJECT_ARCHIVE" ]; then
-            echo "Missing Sourceblox_v4.27_ServerBrowser_Fix.zip in the repository root." >&2
+          if [ -f "$GITHUB_WORKSPACE/project.godot" ]; then
+            PROJECT_DIR="$GITHUB_WORKSPACE"
+          elif [ -f "$GITHUB_WORKSPACE/GModMobile_Godot/project.godot" ]; then
+            PROJECT_DIR="$GITHUB_WORKSPACE/GModMobile_Godot"
+          else
+            echo "Could not find project.godot" >&2
             exit 1
           fi
-          mkdir -p "$RUNNER_TEMP/sourceblox-project"
-          unzip -q "$PROJECT_ARCHIVE" -d "$RUNNER_TEMP/sourceblox-project"
-          PROJECT_FILE="$(find "$RUNNER_TEMP/sourceblox-project" -type f -name project.godot -print -quit)"
-          if [ -z "$PROJECT_FILE" ]; then
-            echo "The ZIP does not contain project.godot." >&2
-            exit 1
-          fi
-          PROJECT_DIR="$(dirname "$PROJECT_FILE")"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "GODOT_BIN=$(cat "$RUNNER_TEMP/godot/bin_path")" >> "$GITHUB_ENV"
-          echo "Found Godot project at: $PROJECT_DIR"
-
-      - name: Configure dedicated server startup and export preset
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-          import os
-
-          project = Path(os.environ["PROJECT_DIR"])
-          main = project / "scripts" / "main.gd"
-          if not main.is_file():
-              raise SystemExit(f"Missing expected script: {main}")
-
-          source = main.read_text(encoding="utf-8")
-          if "SOURCEBLOX_SERVER_READY" not in source:
-              old = "\n".join([
-                  "func _ready() -> void:",
-                  "    process_mode = Node.PROCESS_MODE_ALWAYS",
-                  "    SourcebloxAuth.auth_state_changed.connect(_on_account_state_changed)",
-                  "    SourcebloxAuth.auth_error.connect(_on_account_error)",
-                  "    _build_main_menu()",
-                  "    print(\"Sourceblox main menu ready\")",
-                  "",
-              ])
-              new = "\n".join([
-                  "func _ready() -> void:",
-                  "    process_mode = Node.PROCESS_MODE_ALWAYS",
-                  "",
-                  "    # PlayFlow dedicated server startup (headless Linux export).",
-                  "    if _is_dedicated_server_runtime():",
-                  "        var server_port := OnlineConfig.SERVER_PORT",
-                  "        var port_text := OS.get_environment(\"PORT\").strip_edges()",
-                  "        if not port_text.is_empty():",
-                  "            var requested_port := int(port_text)",
-                  "            if requested_port < 1 or requested_port > 65535:",
-                  "                push_error(\"Invalid PORT environment value: %s\" % port_text)",
-                  "                get_tree().quit(1)",
-                  "                return",
-                  "            server_port = requested_port",
-                  "",
-                  "        if not NetworkManager.host_server(server_port):",
-                  "            push_error(\"SOURCEBLOX_SERVER_FAILED: could not bind UDP port %d\" % server_port)",
-                  "            get_tree().quit(1)",
-                  "            return",
-                  "",
-                  "        print(\"SOURCEBLOX_SERVER_READY port=%d max_players=%d\" % [server_port, OnlineConfig.MAX_PLAYERS])",
-                  "        return",
-                  "",
-                  "    SourcebloxAuth.auth_state_changed.connect(_on_account_state_changed)",
-                  "    SourcebloxAuth.auth_error.connect(_on_account_error)",
-                  "    _build_main_menu()",
-                  "    print(\"Sourceblox main menu ready\")",
-                  "",
-                  "func _is_dedicated_server_runtime() -> bool:",
-                  "    return OS.has_feature(\"dedicated_server\") or DisplayServer.get_name() == \"headless\"",
-                  "",
-              ])
-              if old not in source:
-                  raise SystemExit("Could not locate the expected _ready() block in scripts/main.gd; refusing to patch an unknown version.")
-              main.write_text(source.replace(old, new, 1), encoding="utf-8")
-
-          presets = project / "export_presets.cfg"
-          text = presets.read_text(encoding="utf-8") if presets.exists() else ""
-          if 'name="Linux Server"' not in text:
-              text += '''\n[preset.1]\n\nname="Linux Server"\nplatform="Linux"\nrunnable=false\nadvanced_options=false\ndedicated_server=true\ncustom_features="dedicated_server"\nexport_filter="all_resources"\ninclude_filter=""\nexclude_filter=""\nexport_path="build/Server"\nencryption_include_filters=""\nencryption_exclude_filters=""\nencrypt_pck=false\nencrypt_directory=false\n\n[preset.1.options]\n\nbinary_format/64_bits=true\nbinary_format/embed_pck=true\ntexture_format/bptc=true\ntexture_format/s3tc=true\n'''
-              presets.write_text(text, encoding="utf-8")
-
-          print("Dedicated-server startup patch and Linux Server preset are ready.")
-          PY
 
       - name: Import project and validate headless server startup
         shell: bash
         run: |
           set -euo pipefail
           "$GODOT_BIN" --headless --editor --path "$PROJECT_DIR" --quit
-
           set +e
           timeout 12s "$GODOT_BIN" --headless --path "$PROJECT_DIR" --quit-after 3 2>&1 | tee "$RUNNER_TEMP/sourceblox-server-test.log"
           TEST_STATUS=${PIPESTATUS[0]}
           set -e
-
           if ! grep -q "SOURCEBLOX_SERVER_READY port=27015" "$RUNNER_TEMP/sourceblox-server-test.log"; then
             echo "Dedicated server did not announce readiness." >&2
             cat "$RUNNER_TEMP/sourceblox-server-test.log" >&2
             exit 1
           fi
-          if grep -Eq "SCRIPT ERROR|Parse Error|SOURCEBLOX_SERVER_FAILED" "$RUNNER_TEMP/sourceblox-server-test.log"; then
+          if grep -q "SCRIPT ERROR\|Parse Error\|SOURCEBLOX_SERVER_FAILED" "$RUNNER_TEMP/sourceblox-server-test.log"; then
             cat "$RUNNER_TEMP/sourceblox-server-test.log" >&2
             exit 1
           fi
@@ -155,18 +77,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          PACKAGE_DIR="$RUNNER_TEMP/sourceblox-package"
-          mkdir -p "$PACKAGE_DIR"
-          "$GODOT_BIN" --headless --path "$PROJECT_DIR" --export-release "Linux Server" "$PACKAGE_DIR/Server"
-          chmod +x "$PACKAGE_DIR/Server"
-          cat > "$PACKAGE_DIR/README.txt" <<'EOF'
+          mkdir -p "$RUNNER_TEMP/sourceblox-package"
+          "$GODOT_BIN" --headless --path "$PROJECT_DIR" --export-release "Linux Server" "$RUNNER_TEMP/sourceblox-package/Server"
+          chmod +x "$RUNNER_TEMP/sourceblox-package/Server"
+          cat > "$RUNNER_TEMP/sourceblox-package/README.txt" <<'EOF'
           Sourceblox dedicated server for PlayFlow
           Executable: ./Server
           Protocol: UDP
           Internal listen port: 27015 by default; the PORT environment variable overrides it.
+          The executable starts the dedicated server automatically in headless mode.
           Expected startup log: SOURCEBLOX_SERVER_READY port=<port>
           EOF
-          cd "$PACKAGE_DIR"
+          cd "$RUNNER_TEMP/sourceblox-package"
           zip -q -r "$GITHUB_WORKSPACE/Sourceblox-PlayFlow-Linux-Server.zip" .
 
       - name: Upload PlayFlow server ZIP
